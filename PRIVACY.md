@@ -2,7 +2,7 @@
 
 **Effective Date:** December 20, 2026  
 **App Name:** ContextGate for Jira  
-**Applies To:** ContextGate for Jira — **Production Release `3.2.0`** *(minor update within major version 3, preserving existing installations and sharing link; zero scope, manifest, or schema changes from `v3.1.0`)*  
+**Applies To:** ContextGate for Jira — **Production Release `3.3.0`** *(promoted from `development v3.20.0`; minor update within major version 3, preserving existing installations and sharing link; zero scope, storage schema, or egress changes from `v3.2.0`; adds read-only `ContextGate Triage` Rovo agent and `GET` action)*  
 **Forge App ID:** `ari:cloud:ecosystem::app/63af16a3-db10-4620-ad13-ff2b67254967`  
 **Platform:** Atlassian Forge (`nodejs26.x`, native UI Kit 2, Runs on Atlassian eligible)  
 **Product Compatibility:** Jira Cloud (`required: true`), Confluence Cloud (`required: false`)  
@@ -18,8 +18,9 @@
 ContextGate is an Atlassian Forge application that helps Jira users check whether a Jira issue's current assignee can access the primary issue and discovered same-site linked context (linked Jira issues and supported linked Confluence pages), submit governed human-controlled access requests, and maintain automated personal-data reporting, refresh, erasure, and retention enforcement.
 
 ContextGate:
-- Runs exclusively on **Atlassian Forge** with **zero external servers**, **zero external egress**, and **zero third-party AI/analytics services**.
-- Performs readiness checks, request creation, cancellation, Project Hub views, and cleanup **on demand** when invoked by an authenticated Jira user.
+- Runs exclusively on **Atlassian Forge** with **zero external servers**, **zero app-declared external egress**, and **zero app-integrated third-party AI or analytics services**. When a user invokes `ContextGate Triage` inside Atlassian Rovo, Atlassian Rovo processes the user's prompt and sanitized action output through Atlassian's AI platform and Atlassian-managed LLM subprocessors (see Section 8).
+- Performs readiness checks, request creation, cancellation, Project Hub views, cleanup, and read-only multi-issue Rovo triage (**`ContextGate Triage`**, `actionVerb: GET`, 1–5 explicitly selected issues) **on demand** when invoked by an authenticated Jira user.
+- **Note on Rovo availability:** `ContextGate Triage` is available only on Atlassian Cloud plans that include Rovo (Standard, Premium, Enterprise); it is unavailable on Jira Cloud Free plans, where the Issue Panel and Project Hub remain available.
 - Runs **one** private daily Forge `scheduledTrigger` (`privacy-sync-trigger`, `interval: day`, `timeoutSeconds: 120`) solely to execute Atlassian Personal Data Reporting, active-account refresh, closed-account erasure/anonymization, and 90-day retention migration.
 - **Never** automatically grants, edits, or removes Jira or Confluence permissions.
 
@@ -31,10 +32,10 @@ This policy describes the actual technical data handling implemented in this dep
 
 ContextGate declares **9 least-privilege Atlassian Forge scopes** in `app/manifest.yml`:
 
-| Scope | Execution Context | Exact APIs Called in `v3.2.0` | Purpose |
+| Scope | Execution Context | Exact APIs Called in Production Release `3.3.0` (`dev v3.20.0`) | Purpose |
 |---|---|---|---|
-| `storage:app` | Forge backend | `@forge/kvs` Custom Entities (`access-request`, `privacy-state`), plain KVS privacy sync keys (`sweep:acc`, `priv:acct:*`), and Forge Secret Storage (`sys:action-ref-key`) | Store opaque access-request tracking records, atomic sync lease/checkpoint state, temporary cross-page sweep accumulator, per-account reporting watermarks, and the installation-local signing key for short-lived `actionRef` tokens. |
-| `read:jira-work` | `asUser()` only | `GET /rest/api/3/issue/{id}?fields=summary,description,issuelinks,assignee,reporter,project,security`, `GET /rest/api/3/issue/{id}?fields=project`, `GET /rest/api/3/issue/{id}?fields=project,issuelinks,description,assignee`, `GET /rest/api/3/serverInfo`, `GET /rest/api/3/issue/{id}/remotelink`, `GET /rest/api/3/issue/{id}/comment?orderBy=-created&startAt=...&maxResults=...` (max 2 pages / 100 latest visible comments), `POST /rest/api/3/search/jql`, `GET /rest/api/3/mypermissions` | Verify caller browse/admin permissions, determine site host, discover same-site links from descriptions/remote links/comments/`issuelinks`, and revalidate live project membership, live assignee binding, and viewer-authorized link visibility in Project Hub and cleanup. |
+| `storage:app` | Forge backend | `@forge/kvs` Custom Entities (`access-request`, `privacy-state`), plain KVS privacy sync keys (`sweep:acc`, `priv:acct:*`), and Forge Secret Storage (`sys:action-ref-key`) | Store opaque access-request tracking records, atomic sync lease/checkpoint state, temporary cross-page sweep accumulator, per-account reporting watermarks, and the installation-local signing key for short-lived `actionRef` tokens. (`ContextGate Triage` performs **read-only** `queryByIssue` reads only and never initializes `sys:action-ref-key`.) |
+| `read:jira-work` | `asUser()` only | `GET /rest/api/3/issue/{id}?fields=summary,description,issuelinks,assignee,reporter,project,security`, `GET /rest/api/3/issue/{key}?fields=summary,description,issuelinks,assignee,reporter,project,security,priority,duedate` (Rovo triage only), `GET /rest/api/3/issue/{id}?fields=project`, `GET /rest/api/3/issue/{id}?fields=project,issuelinks,description,assignee`, `GET /rest/api/3/myself` (Rovo caller check), `GET /rest/api/3/serverInfo`, `GET /rest/api/3/issue/{id}/remotelink`, `GET /rest/api/3/issue/{id}/comment?orderBy=-created&startAt=...&maxResults=...` (max 2 pages / 100 latest visible comments), `POST /rest/api/3/search/jql`, `GET /rest/api/3/mypermissions` | Verify caller identity/browse/admin permissions, determine site host, discover same-site links from descriptions/remote links/comments/`issuelinks`, read transient `priority`/`duedate` for deterministic triage ranking, and revalidate live project membership, live assignee binding, and viewer-authorized link visibility in Project Hub and cleanup. |
 | `read:jira-user` | `asUser()` & `asApp()` | `asUser()`: `assignee.accountId`, `assignee.displayName`, `assignee.active`, `reporter.accountId`, `reporter.displayName` returned by `GET /rest/api/3/issue/{id}`. `asApp()`: `GET /rest/api/3/user/bulk?startAt=...&maxResults=50&accountId=...` (sequential batches of `<= 50` IDs with bounded pagination; inspects `accountId` and strict boolean `active` only). | Identify the current assignee/reporter, display the assignee's name transiently, block closed/inactive accounts from new requests, and safely refresh `status: 'updated'` accounts without persisting profile fields or triggering unsupported erasures. |
 | `read:permission:jira` | `asApp()` (viewer-gated) & `asUser()` | `POST /rest/api/3/permissions/check` (`asApp`), `GET /rest/api/3/mypermissions` (`asUser`) | Check whether the saved assignee can browse the primary issue and viewer-authorized linked Jira issues; check caller's `BROWSE_PROJECTS` and `ADMINISTER_PROJECTS` permissions. |
 | `write:jira-work` | `asUser()` only | `POST /rest/api/3/issue/{id}/comment` (opt-in only) | Post a strictly neutral, audience-safe Jira comment when a user explicitly checks the comment option while submitting an access request. ContextGate never edits or deletes Jira comments. |
@@ -44,7 +45,7 @@ ContextGate declares **9 least-privilege Atlassian Forge scopes** in `app/manife
 | `report:personal-data` | `asApp()` (daily scheduler) | `POST /app/report-accounts` via `api.asApp().requestAtlassian` (sequential batches of `<= 90` accounts) | Report oldest unrefreshed `accountId` retrieval timestamps on Atlassian's `Cycle-Period` (default 7 days), inspect `Cycle-Period` and `Retry-After` headers, detect `closed` / `updated` accounts, and trigger erasure or refresh. |
 
 **Data NOT accessed, stored, or collected by ContextGate:**
-- User email addresses, passwords, phone numbers, avatar URLs, or billing/payment data. *(Profile attributes such as `displayName`, `emailAddress`, and `avatarUrls` returned by `/rest/api/3/user/bulk` are immediately discarded and never persisted or logged.)*
+- User email addresses, passwords, phone numbers, avatar URLs, or billing/payment data. *(Profile attributes such as `emailAddress` and `avatarUrls` incidentally returned by Jira's `/rest/api/3/issue/{id}`, `/rest/api/3/myself`, or `/rest/api/3/user/bulk` endpoints are immediately ignored/discarded and never persisted, returned to Rovo, or logged; `displayName` is used only transiently in memory and sanitized output.)*
 - Confluence page bodies, attachments, macros, comments, or restriction lists (`/restriction*`).
 - Jira worklogs, attachments, or hidden comments outside the invoking user's native Jira visibility.
 - Blog posts, whiteboards, databases, or folders in Confluence (classified as unsupported types without fetching content).
@@ -60,7 +61,8 @@ ContextGate declares **9 least-privilege Atlassian Forge scopes** in `app/manife
 Processed strictly in memory during an invocation and **never** persisted to Forge KVS or written to ContextGate logs:
 - Jira issue `summary`, `description` ADF, and visible Jira comments (up to 100 latest comments traversed for same-site links).
 - Jira `security` metadata, remote link payloads, and `issuelinks`.
-- Jira `assignee.displayName`, `reporter.displayName`, and any profile fields returned by `/rest/api/3/user/bulk`.
+- Jira `assignee.displayName`, `reporter.displayName`, `priority`, `duedate` (Rovo triage only), and any profile fields returned by `/rest/api/3/user/bulk`.
+- `ContextGate Triage` read-only action outputs (authorized issue keys, links, `priority`, `duedate`, sanitized authorized titles, assignee display names with `accountId` omitted, readiness statuses, coverage counts, and authorized tracked-request statuses — **never** stored by ContextGate).
 - Confluence page `title`, `spaceId`, `ownerId`, `authorId`, and space permission entries (used solely for viewer-authorized display and `SUGGESTED_ONLY` role-based contact guidance; third-party `accountId` values are omitted from frontend `suggestedContact` DTOs).
 - Live permission verification verdicts and computed `overallStatus` rollups (recomputed live on every check; never cached).
 - Encrypted, HMAC-authenticated `actionRef` tokens (AES-256-GCM + HMAC-SHA256, 15-minute TTL, bound to `viewerAccountId`, `issueId`, `targetAssigneeAccountId`, `resourceType`, and `resourceId`).
@@ -81,7 +83,7 @@ ContextGate persists data **only** inside Atlassian Forge's hosted storage for t
    - `checkpoint:sync`: Durable fenced sync state (`recordType: 'CHECKPOINT'`, monotonic `erasureEpoch`, `version`, `payloadJson` containing `phase` (`SWEEPING` / `BARRIER` / `REPORTING` / `ORPHAN_CLEANUP`), `barrierIndex`, `cyclePeriodDays`, `reportRetryAfterUntil`, `refreshRetryAfterUntil`, `pendingErasures`, `pendingRefreshes`, `refreshDeferredUntil`, `reReportDueIds`, `orphanCleanupPending`, `pendingAckChunk`, `dueQueue`, `scanCursor`, `sweepStartedAt`, `lastFullSweepAt`). No raw Forge KVS pagination cursors are persisted for orphan cleanup. The singleton `checkpoint:sync` row itself does not carry a TTL because `erasureEpoch` must remain monotonic for concurrency fencing; transient queue arrays inside `payloadJson` are pruned of expired/erased accounts and emptied as runs complete.
 
 3. **Plain Forge KVS Privacy Sync Keys:**
-   - `sweep:acc`: Temporary cross-page accumulator mapping valid reportable `accountId` → `{ minCreatedAt, maxCreatedAt }` ISO timestamps during an active sweep/barrier/orphan-cleanup cycle (7-day TTL safety net; bounded to `<= 2,000` accounts and `<= 180 KB` JSON; invalidated immediately on closed-account erasure and deleted upon cleanup completion or overflow).
+   - `sweep:acc`: Temporary cross-page accumulator mapping valid reportable `accountId` → `{ minCreatedAt, maxCreatedAt }` ISO timestamps during an active sweep/barrier/orphan-cleanup cycle (7-day TTL safety net; bounded to `<= 2,000` accounts and `<= 180 KB` JSON; invalidated immediately upon authoritative closed-account reporting/erasure across all phases including `REPORTING`, and deleted upon cleanup completion or overflow).
    - `priv:acct:<accountId>`: Per-account reporting watermark `{ lastReportedAt, nextReportDueAt, lastRefreshedAt, expiresAt }` with TTL **strictly capped to the remaining lifetime of the account's newest active `access-request` record** (`<= 90` days from `createdAt`, re-capped on subsequent sweeps if longer-lived records are removed). Live active indexes are re-verified before both `/app/report-accounts` submission and `pendingAckChunk` watermark writes so erased, expired, or Project-Admin-cleaned accounts are never re-reported or resurrected. Deleted on closed-account erasure and purged during the dedicated `ORPHAN_CLEANUP` phase after complete sweeps (re-verifying live indexes before deletion so concurrent request creation is protected).
 
 4. **Forge Secret Storage:**
@@ -94,7 +96,7 @@ ContextGate persists data **only** inside Atlassian Forge's hosted storage for t
 The **only** personal identifiers persisted by ContextGate are Atlassian **`accountId` strings** (`targetAssigneeAccountId`, `requesterAccountId`, active `priv:acct:<accountId>` watermarks capped to active record lifetimes and pruned once orphaned, and transient in-flight `sweep:acc` / `checkpoint:sync` queue entries until drained or expired).
 
 - Unsupported sentinel `"unknown"` and anonymized sentinel `"ERASED_USER"` are rejected from persistence on request creation and excluded from Personal Data Reporting.
-- Display names, email addresses, avatars, and other profile details are **never** stored in Forge KVS or written to operational logs.
+- Display names, email addresses, avatars, and other profile details are **never** stored in Forge KVS or written to operational logs. When `ContextGate Triage` is invoked in Rovo Chat, sanitized authorized assignee display names (with `accountId` omitted) are returned in the read-only action output and are governed by Atlassian Rovo's conversation handling described in Section 8.
 - Operational logs contain **zero** personal identifiers.
 
 ---
@@ -143,10 +145,18 @@ When submitting an access request, the user may optionally check **"Also post au
 
 ---
 
-## 8. Forge-Hosted Storage & External Data Transfers
+## 8. Forge-Hosted Storage, Rovo Conversation Handling & External Data Transfers
 
-- **Zero external data transfers:** ContextGate declares **no** `external:` permissions, **no** `webtrigger` modules, and **no** outbound `fetch` calls. All API requests stay inside Atlassian Cloud (`@forge/api`).
-- **Storage hosting & residency:** All persisted entities, privacy sync keys, and `sys:action-ref-key` reside exclusively in Atlassian Forge-hosted storage (`storage:app`). Encryption at rest, tenant segregation, backups, and data residency handling are governed by Atlassian under Forge (see [Atlassian Forge Data Residency](https://developer.atlassian.com/platform/forge/data-residency/) and [Atlassian Privacy Policy](https://www.atlassian.com/legal/privacy-policy)).
+- **Zero external data transfers by ContextGate:** ContextGate declares **no** `external:` permissions, **no** `webtrigger` modules, and **no** outbound `fetch` calls. All API requests stay inside Atlassian Cloud (`@forge/api`).
+- **ContextGate-controlled storage vs. Atlassian Rovo conversation handling:**
+  - **ContextGate-controlled storage & logs (`storage:app` & Forge logs):** ContextGate stores **zero** Rovo prompts, chat messages, triage reports, issue summaries, page titles, `priority`, or `duedate` values in Forge KVS. The `triage-work-items-readiness` `GET` action performs zero writes to Forge KVS, zero secret initialization, and zero Jira/Confluence mutations. ContextGate operational logs record only allowlisted non-PII aggregate counts (see Section 9).
+  - **Atlassian-managed Rovo platform & subprocessor handling:** When a user invokes `ContextGate Triage` in Rovo Chat, the user's prompt and the sanitized, authorized action output returned by `triage-work-items-readiness` enter **Atlassian Rovo's platform-controlled processing**. Per Atlassian's published Rovo privacy and trust documentation:
+    - User inputs and agent outputs are retained in the user's **Rovo Chat conversation history** (governed by Atlassian product and organization deletion controls) and are retained by Atlassian for **30 days** for safety, security, and abuse/debugging monitoring.
+    - Atlassian may route Rovo inference to **Atlassian-managed third-party LLM subprocessors** (such as OpenAI, Google, and Anthropic via AWS Bedrock, listed on Atlassian's Data Subprocessors page) operating under **Zero Data Retention (ZDR)** agreements that prohibit storing customer data or using it to train their models, unless the customer organization restricts processing exclusively to Atlassian-hosted models.
+    - Atlassian may use de-identified, aggregated metadata to fine-tune open-source models strictly within Atlassian's own infrastructure subject to organization data-contribution settings.
+    - Rovo data residency aligns with the host Jira/Confluence product region.
+    - ContextGate does **not** control Atlassian Rovo's internal conversation storage, retention, subprocessor routing, LLM natural-language rendering, or deletion mechanics.
+- **Storage hosting & residency:** All persisted ContextGate entities, privacy sync keys, and `sys:action-ref-key` reside exclusively in Atlassian Forge-hosted storage (`storage:app`). Encryption at rest, tenant segregation, backups, and data residency handling are governed by Atlassian under Forge (see [Atlassian Forge Data Residency](https://developer.atlassian.com/platform/forge/data-residency/) and [Atlassian Privacy Policy](https://www.atlassian.com/legal/privacy-policy)).
 
 ---
 
@@ -154,10 +164,10 @@ When submitting an access request, the user may optionally check **"Also post au
 
 Structured JSON logs are emitted exclusively through `app/src/security/logger.js` to Atlassian Forge logging:
 
-- **Allowlisted keys only:** `timestamp`, `level`, `event`, `resolver`, `requestId`, `status`, `httpStatus`, `durationMs`, `apiCallCount`, `errorCode`, `overallStatus`, `discoveryStatus`, `phase`, `erasedCount`, `scrubbedCount`, `refreshedCount`, `reportedCount`, `batchCount`, `backfilledCount`, `deletedExpiredCount`, `scannedPages`, `cyclePeriodDays`, `pendingErasuresCount`, `pendingRefreshesCount`, `dueQueueCount`, `orphanScannedPages`, `orphanDeletedCount`, `orphanCleanupStatus`.
+- **Allowlisted keys only:** `timestamp`, `level`, `event`, `resolver`, `requestId`, `status`, `httpStatus`, `durationMs`, `apiCallCount`, `errorCode`, `overallStatus`, `discoveryStatus`, `phase`, `erasedCount`, `scrubbedCount`, `refreshedCount`, `reportedCount`, `batchCount`, `backfilledCount`, `deletedExpiredCount`, `scannedPages`, `cyclePeriodDays`, `pendingErasuresCount`, `pendingRefreshesCount`, `dueQueueCount`, `orphanScannedPages`, `orphanDeletedCount`, `orphanCleanupStatus`, `selectedCount`, `omittedCount`, `invalidCount`, `readyCount`, `actionRequiredCount`, `needsVerificationCount`, `inaccessibleCount`.
 - **Automatic sanitization:** Non-allowlisted keys are dropped. Strings over 120 characters or matching sensitive patterns (URLs, `atlassian.net/`, token formats, 64-hex secrets, authorization/cookie headers, `"title"`, `"summary"`, `"body"`) are replaced with `[REDACTED]`.
 - **Excluded from logs:** `accountId` values, display names, email addresses, URLs, page titles, issue keys/summaries, descriptions, comments, `slotKey`, `runId`, raw API error bodies, and secrets.
-- **Log retention:** Operational logs are retained by Atlassian Forge for **30 days** under Atlassian's Forge logging policies.
+- **Log retention:** Operational logs are retained by Atlassian Forge for **30 days** in the Forge Developer Console and CLI (`forge logs`), with a **14-day** query window for programmatic App Logs Export API access, under Atlassian's Forge logging policies.
 
 ---
 
